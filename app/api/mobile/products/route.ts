@@ -239,8 +239,6 @@ export async function GET(req: NextRequest) {
   const { user, response } = await requireMobileAuth(req, [
     "pos.view",
     "pos.manage",
-    "sales.manage",
-    "sales.view",
   ]);
   if (response) return response;
 

@@ -23,7 +23,7 @@ export async function DELETE(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { user, response } = await requireMobileAuth(req, ["pos.manage", "sales.manage"]);
+  const { user, response } = await requireMobileAuth(req, "pos.manage");
   if (response) return response;
   if (!user.outlet) {
     return NextResponse.json(
@@ -69,12 +69,9 @@ export async function DELETE(
 
       if (!existing) throw new ApiError(404, "Sale not found.");
       if (existing.isVoided) throw new ApiError(400, "Sale is already voided.");
-      if (!existing.shiftId) {
-        throw new ApiError(400, "This sale is not linked to a cash shift.");
-      }
 
       // Do not rewrite a drawer that has already been counted and closed.
-      const shift = await CashShiftModel.findOneAndUpdate(
+      const shift = existing.shiftId ? await CashShiftModel.findOneAndUpdate(
         {
           _id: existing.shiftId,
           cashierId: user.id,
@@ -88,8 +85,8 @@ export async function DELETE(
           },
         },
         { new: true, session: mongoSession }
-      );
-      if (!shift) {
+      ) : null;
+      if (existing.shiftId && !shift) {
         throw new ApiError(
           409,
           "Only sales from your currently open shift can be voided."

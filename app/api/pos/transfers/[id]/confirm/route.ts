@@ -5,7 +5,7 @@ import mongoose, { isValidObjectId } from "mongoose";
 import { packingSnapshot, toBaseUnitCost } from "@/lib/inventory-units";
 import dbConnect from "@/lib/mongodb";
 import { findAuthorizedPosOutlet } from "@/lib/pos-outlet-access";
-import { requirePermission } from "@/lib/require-permission";
+import { requireOutletPermission } from "@/lib/require-outlet-permission";
 import OutletInventoryModel from "@/models/OutletInventory";
 import OutletStockTransactionModel from "@/models/OutletStockTransaction";
 import { postOutletDelivery, OutletDeliveryPostingError } from "@/lib/post-outlet-delivery";
@@ -22,7 +22,7 @@ class ApiError extends Error {
 }
 
 export async function POST(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const { session, response } = await requirePermission("stock-transfers.confirm");
+  const { session, response } = await requireOutletPermission(req, "stock-transfers.confirm");
   if (response) return response;
   const { id } = await context.params;
   const body = await req.json().catch(() => null) as null | { outletId?: string; itemId?: string; action?: string; reason?: string };

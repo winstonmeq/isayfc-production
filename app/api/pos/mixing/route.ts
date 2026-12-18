@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import { validIngredientQuantity } from "@/lib/business-flow";
 import mongoose, { ClientSession, Types, isValidObjectId } from "mongoose";
 
@@ -6,7 +7,7 @@ import dbConnect from "@/lib/mongodb";
 import { packingSnapshot, toBaseUnitCost } from "@/lib/inventory-units";
 import { calculateProductionBatchCost } from "@/lib/production-costing";
 import { productionCompanyCost, weightedCompanyCost } from "@/lib/company-cost";
-import { requirePermission } from "@/lib/require-permission";
+import { requireOutletPermission } from "@/lib/require-outlet-permission";
 import { findAuthorizedPosOutlet } from "@/lib/pos-outlet-access";
 import { ensureDefaultExpenseTypes } from "@/lib/expense-types";
 import { isOperatingExpense, isSellingExpense, productUsage, type ProductUsage } from "@/lib/product-usage";
@@ -29,7 +30,8 @@ function baseCost(row: any) {
 }
 
 export async function POST(req: NextRequest) {
-  const { session, response } = await requirePermission("outlet-repack.manage");
+  const sourceChannel = req.headers.get("authorization") ? "FLUTTER" as const : "WEB" as const;
+  const { session, response } = await requireOutletPermission(req, "outlet-repack.manage");
   if (response) return response;
   await dbConnect();
   await ensureDefaultExpenseTypes();
@@ -54,6 +56,18 @@ export async function POST(req: NextRequest) {
     quantitiesByInventory.set(inventoryId, (quantitiesByInventory.get(inventoryId) || 0) + quantity);
   }
   const ingredients = [...quantitiesByInventory].map(([inventoryId, quantity]) => ({ inventoryId, quantity }));
+  const key = String(body?.idempotencyKey || "").trim();
+  if (key && !/^[a-zA-Z0-9-]{16,80}$/.test(key)) return NextResponse.json({ success: false, message: "Invalid batch request key." }, { status: 400 });
+  const requestHash = createHash("sha256").update(JSON.stringify({ menuId, outputQty, ingredients, remarks: body?.remarks || "" })).digest("hex");
+  async function priorResult() {
+    if (!key) return null;
+    const prior = await OutletStockTransactionModel.findOne({ outletId, idempotencyKey: key }).lean();
+    if (!prior) return null;
+    if (prior.requestHash !== requestHash) return NextResponse.json({ success: false, message: "Batch request already used for different ingredients." }, { status: 409 });
+    return NextResponse.json({ success: true, duplicate: true, message: "Production batch already saved." });
+  }
+  const prior = await priorResult();
+  if (prior) return prior;
   if (!isValidObjectId(menuId) || ingredients.length < 1 || !Number.isSafeInteger(outputQty) || outputQty < 1) {
     return NextResponse.json({ success: false, message: "Select at least one ingredient and an output product, then enter valid whole quantities." }, { status: 400 });
   }
@@ -246,7 +260,7 @@ export async function POST(req: NextRequest) {
         newStock: source.stockQty,
         referenceType: "REPACK",
         referenceId,
-        sourceChannel: "WEB",
+        sourceChannel,
         remarks: String(body?.remarks || `POS PRODUCT MIXING: ${menu.name} [${usageTag}]`),
         createdBy: session!.user.id,
       });
@@ -260,6 +274,7 @@ export async function POST(req: NextRequest) {
       productName: target.productName,
       transactionDate: now,
       type: "REPACK_IN",
+      ...(key ? { idempotencyKey: key, requestHash } : {}),
       quantity: outputQty,
       unitCost: costing.producedUnitCost,
       entryUnit: "QTY",
@@ -270,7 +285,7 @@ export async function POST(req: NextRequest) {
       newStock: target.stockQty,
       referenceType: "REPACK",
       referenceId,
-      sourceChannel: "WEB",
+      sourceChannel,
       remarks: String(body?.remarks || `POS PRODUCT MIXING OUTPUT: ${menu.name}`),
       createdBy: session!.user.id,
     });
@@ -297,6 +312,10 @@ export async function POST(req: NextRequest) {
       data: result,
     });
   } catch (error) {
+    if ((error as { code?: number })?.code === 11000) {
+      const prior = await priorResult();
+      if (prior) return prior;
+    }
     const message = error instanceof Error ? error.message : "Unable to save product mixing.";
     const transactionUnavailable = /transaction numbers are only allowed|replica set|sharded cluster|shared cluster/i.test(message);
     return NextResponse.json({

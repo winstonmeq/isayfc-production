@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import mongoose, { isValidObjectId } from "mongoose";
 import dbConnect from "@/lib/mongodb";
-import { requirePermission } from "@/lib/require-permission";
+import { requireOutletPermission } from "@/lib/require-outlet-permission";
 import { findAuthorizedPosOutlet } from "@/lib/pos-outlet-access";
 import { outletExpenseDay } from "@/lib/business-flow";
 import { ensureDefaultExpenseTypes } from "@/lib/expense-types";
@@ -16,7 +16,8 @@ import AuditLog from "@/models/AuditLog";
 
 class UsageError extends Error { constructor(public status: number, message: string) { super(message); } }
 export async function POST(req: NextRequest) {
-  const { session: auth, response } = await requirePermission("pos.expenses.manage");
+  const sourceChannel = req.headers.get("authorization") ? "FLUTTER" as const : "WEB" as const;
+  const { session: auth, response } = await requireOutletPermission(req, "pos.expenses.manage");
   if (response) return response;
   const body = await req.json().catch(() => null);
   const outletId = String(body?.outletId || ""), inventoryId = String(body?.inventoryId || "");
@@ -66,12 +67,12 @@ export async function POST(req: NextRequest) {
         productName: item.productName, type: "STOCK_OUT", quantity, unitCost: cost.unitCost,
         transactionDate: new Date(), previousStock, newStock: item.stockQty, entryUnit: unit,
         entryQty: quantity, multiplier: 1, baseUnit: unit === "HEAD" ? "HEAD" : unit === "KG" ? "KG" : unit === "PCS" ? "PCS" : "QTY",
-        referenceType: "STOCK_USAGE_EXPENSE", referenceId: expenseId, sourceChannel: "WEB", remarks, createdBy: auth!.user.id,
+        referenceType: "STOCK_USAGE_EXPENSE", referenceId: expenseId, sourceChannel, remarks, createdBy: auth!.user.id,
       }], { session });
       await AuditLog.create([{
         outletId, module: "OUTLET EXPENSES", action: "CREATE", entityType: "STOCK_USAGE_EXPENSE", entityId: expenseId,
         oldValue: { inventoryId, stockQty: previousStock }, newValue: { stockQty: item.stockQty, quantity, amount: cost.amount },
-        remarks, sourceChannel: "WEB", createdBy: auth!.user.id,
+        remarks, sourceChannel, createdBy: auth!.user.id,
       }], { session });
     });
     return NextResponse.json({ success: true, message: "Stock usage recorded. Inventory deducted; no cash deduction." });

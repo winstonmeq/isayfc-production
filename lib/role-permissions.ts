@@ -159,8 +159,9 @@ export function normalizeRolePermissions(input: readonly string[]): RolePermissi
 }
 
 export const ROLE_PRESETS = [
+  { name: "Outlet Manager", permissions: ["pos.view", "pos.manage", "pos.expenses.manage", "pos.menu.manage", "pos.deductions.manage", "outlet-inventory.view", "outlet-inventory.manage", "outlet-repack.manage", "stock-transfers.confirm", "reports.print"] },
   { name: "Outlet Cashier", permissions: ["pos.view", "pos.manage", "pos.expenses.manage", "stock-transfers.confirm", "outlet-repack.manage", "reports.print", "cash.manage"] },
-  { name: "Outlet Sales Manager", permissions: ["pos.view", "pos.manage", "pos.expenses.manage", "pos.menu.manage", "outlet-repack.manage", "stock-transfers.confirm", "reports.print", "pos.all-outlets", "reports.outlet-sales", "reports.outlet-comparison", "payments.outlet-collections"] },
+  { name: "Outlet Sales Manager", permissions: ["pos.view", "pos.manage", "pos.expenses.manage", "pos.menu.manage", "pos.deductions.manage", "outlet-inventory.view", "outlet-inventory.manage", "outlet-repack.manage", "stock-transfers.confirm", "reports.print", "pos.all-outlets", "reports.outlet-sales", "reports.outlet-comparison", "payments.outlet-collections"] },
   { name: "Main Sales Clerk", permissions: ["sales.view", "sales.manage", "sales-lines.view", "customers.view", "discounts.view", "stock-transfers.view"] },
   { name: "Payment Clerk", permissions: ["payments.view", "payments.manage", "accounts-payable.view", "accounts-payable.manage", "supplier-invoices.view"] },
   { name: "Owner Report Viewer", permissions: ["reports.overall", "reports.sales", "reports.profit", "reports.inventory", "reports.payments", "reports.outlet-sales", "reports.outlet-comparison", "payments.outlet-collections"] },

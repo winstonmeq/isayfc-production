@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import dbConnect from "@/lib/mongodb";
-import { requirePermission } from "@/lib/require-permission";
+import { requireOutletPermission } from "@/lib/require-outlet-permission";
 import { findAuthorizedPosOutlet } from "@/lib/pos-outlet-access";
 import { parseReportRange, roundMoney } from "@/lib/report-utils";
 import { outletReportTotals } from "@/lib/outlet-report-totals";
@@ -11,7 +11,7 @@ import Ledger from "@/models/OutletStockTransaction";
 import { OutletEmployeeCash } from "@/models/OutletEmployeeFinance";
 
 export async function GET(req: NextRequest) {
-  const { response, session } = await requirePermission(["pos.view", "pos.manage"]);
+  const { response, session } = await requireOutletPermission(req, ["pos.view", "pos.manage"]);
   if (response) return response;
   await dbConnect();
   const outletId = req.nextUrl.searchParams.get("outletId") || "";

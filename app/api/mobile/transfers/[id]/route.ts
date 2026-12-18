@@ -104,7 +104,7 @@ export async function POST(
   for (const i of body?.items || []) {
     if (i?.itemId) {
       receivedMap.set(String(i.itemId), {
-        receivedQty: Math.trunc(Number(i.receivedQty)),
+        receivedQty: Number(i.receivedQty),
         remarks: String(i.remarks || "").trim(),
       });
     }

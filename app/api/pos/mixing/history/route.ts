@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Types, isValidObjectId } from "mongoose";
-import { requirePermission } from "@/lib/require-permission";
+import { requireOutletPermission } from "@/lib/require-outlet-permission";
 import { findAuthorizedPosOutlet } from "@/lib/pos-outlet-access";
 import { escapeRegex } from "@/lib/crud-utils";
 import { manilaDateString } from "@/lib/date-utils";
@@ -11,7 +11,7 @@ import User from "@/models/User";
 
 export async function GET(req: NextRequest) {
   try {
-    const { response, session } = await requirePermission("pos.view");
+    const { response, session } = await requireOutletPermission(req, "pos.view");
     if (response) return response;
     const params = req.nextUrl.searchParams, outletId = params.get("outletId") || "";
     if (!await findAuthorizedPosOutlet(session!.user.id, outletId)) return NextResponse.json({ success: false, message: "Select an authorized outlet." }, { status: 403 });

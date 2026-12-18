@@ -14,7 +14,10 @@ test("each outlet mutation checks its own permission", () => {
     ["menu/route.ts", "pos.menu.manage"], ["expenses/route.ts", "pos.expenses.manage"],
     ["expenses/[id]/route.ts", "pos.expenses.manage"], ["stock-usage/route.ts", "pos.expenses.manage"],
     ["deductions/route.ts", "pos.deductions.manage"],
-  ]) assert.ok(readFileSync(`app/api/pos/${path}`, "utf8").includes(`requirePermission("${permission}")`));
+  ]) {
+    const source = readFileSync(`app/api/pos/${path}`, "utf8");
+    assert.ok(source.includes(`requirePermission("${permission}")`) || source.includes(`requireOutletPermission(req, "${permission}")`));
+  }
 });
 test("comparison report alone does not grant cross-outlet operation", () => {
   assert.equal(canSelectPosOutlets({ role: "USER", roleName: "Supervisor", permissions: ["pos.manage", "reports.outlet-comparison"] }), false);

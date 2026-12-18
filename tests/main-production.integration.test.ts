@@ -30,7 +30,7 @@ test("main production deducts chicken and ingredients, adds finished KG, retries
     const options = await fetch(new URL("/api/main-production", baseUrl), { headers: { Cookie: cookie! } });
     const directory = await options.json();
     assert.ok(directory.outputs.some((p: { id: string }) => p.id === String(outputId)));
-    assert.ok(!directory.outputs.some((p: { id: string }) => p.id === String(ingredientId)));
+    assert.ok(directory.outputs.some((p: { id: string; type: string }) => p.id === String(ingredientId) && p.type === "GROCERY"));
     const first = await post(request, 200);
     assert.equal(first.data.totalCost, 2700); assert.equal(first.data.costPerKilo, 225);
     await post(request, 200);

@@ -19,7 +19,7 @@ import dbConnect from "@/lib/mongodb";
 import RoleModel from "@/models/Role";
 import OutletModel from "@/models/Outlet";
 import UserModel from "@/models/User";
-import { legacyRoleForSelection, normalizeRolePermissions, type RolePermission } from "@/lib/role-permissions";
+import { canAccessPosOutlet, legacyRoleForSelection, normalizeRolePermissions, type RolePermission } from "@/lib/role-permissions";
 
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
 
@@ -167,6 +167,17 @@ export async function requireMobileAuth(
 
   const user = await loadMobileUser(payload.sub);
   if (!user) return { user: null, response: unauthorized() };
+
+  const selectedOutlet = req.headers.get("x-outlet-id")?.trim();
+  if (selectedOutlet) {
+    if (!isValidObjectId(selectedOutlet) || !canAccessPosOutlet(user, user.outlet?.id || "", selectedOutlet)) {
+      return { user: null, response: forbidden("You cannot operate this outlet.") };
+    }
+    const outlet = await OutletModel.findOne({ _id: selectedOutlet, isActive: true, status: "ACTIVE" }).select("name code").lean();
+    if (!outlet) return { user: null, response: forbidden("This outlet is inactive or unavailable.") };
+    user.outlet = { id: String(outlet._id), name: outlet.name, code: outlet.code };
+    user.outletInactive = false;
+  }
 
   if (!permission) return { user, response: null };
 

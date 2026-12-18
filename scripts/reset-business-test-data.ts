@@ -1,4 +1,4 @@
-import "dotenv/config";
+import { loadEnvConfig } from "@next/env";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -18,7 +18,7 @@ const CLEAR_COLLECTIONS = [
   "supplierpayments", "supplierinvoices", "cashshifts", "expenses",
   "customerdeliveryitems", "customerdeliveries", "customerinventorytransactions", "customerinventories",
   "purchaseitems", "purchasebatches",
-  "outletemployeepurchases", "outletemployeecashmovements",
+  "outletemployeepurchases", "outletemployeecashes", "outletemployeecashmovements",
   "outletremittances",
   "correctionrecords",
 ] as const;
@@ -27,11 +27,12 @@ const STOCK_FIELDS: Record<string, string[]> = {
   bodegaproducts: ["stockQty", "stockBags", "stockKilos", "stockHeads"],
   outletinventories: ["stockQty"],
 };
-const PRESERVED = ["users", "roles", "outlets", "categories", "customers", "suppliers", "expensetypes", "standardpackings", "slicingstandards", "discounts", "outletmenuitems", "menucatalogitems", "outletemployees"];
+const PRESERVED = ["users", "roles", "outlets", "categories", "customers", "suppliers", "expensetypes", "standardpackings", "slicingstandards", "discounts", "outletmenuitems", "menucatalogitems", "outletemployees", "employees", "productunits"];
 const stringify = (value: unknown) => EJSON.stringify(value, { relaxed: false });
 const fingerprint = (value: unknown) => createHash("sha256").update(stringify(value)).digest("hex");
 
 async function main() {
+  loadEnvConfig(process.cwd(), true);
   const confirmed = process.argv.includes("--confirm");
   const skipBackup = process.argv.includes("--no-backup");
   const databaseArgument = process.argv.find((arg) => arg.startsWith("--database="))?.slice("--database=".length);

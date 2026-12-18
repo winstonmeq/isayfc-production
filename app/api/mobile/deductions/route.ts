@@ -37,7 +37,6 @@ export async function GET(req: NextRequest) {
     "pos.manage",
     "outlet-inventory.manage",
     "outlet-inventory.view",
-    "sales.manage",
   ]);
   if (response) return response;
 

@@ -73,7 +73,7 @@ async function nextReceiptNumber(): Promise<string> {
 }
 
 export async function GET(req: NextRequest) {
-  const { user, response } = await requireMobileAuth(req, ["pos.view", "pos.manage", "sales.view", "sales.manage"]);
+  const { user, response } = await requireMobileAuth(req, ["pos.view", "pos.manage"]);
   if (response) return response;
   if (!user.outlet) {
     return NextResponse.json(
@@ -91,28 +91,18 @@ export async function GET(req: NextRequest) {
   // by current clients, with legacy fallbacks for older rows.
   const dayStart = startOfDayManila();
   const dayEnd = addDays(dayStart, 1);
-  const sales = await SaleModel.find({
+  const match = {
     saleDate: { $gte: dayStart, $lt: dayEnd },
-    $and: [
-      {
-        $or: [
-          { outletId: user.outlet.id },
-          { remarks: { $regex: `OUTLET:${user.outlet.id}` } },
-        ],
-      },
-      {
-        $or: [
-          { channel: "MOBILE" },
-          { receiptNumber: { $regex: "^MOB-" } },
-        ],
-      },
-    ],
+    outletId: new mongoose.Types.ObjectId(user.outlet.id),
+    source: "OUTLET" as const,
     isVoided: { $ne: true },
-  })
+  };
+  const sales = await SaleModel.find(match)
     .sort({ createdAt: -1 })
     .limit(limit)
     .lean();
 
+  const [summary] = await SaleModel.aggregate([{ $match: match }, { $group: { _id: null, total: { $sum: "$totalAmount" }, count: { $sum: 1 } } }]);
   let total = 0;
   const data = (sales as any[]).map((s) => {
     total += Number(s.totalAmount || 0);
@@ -121,6 +111,7 @@ export async function GET(req: NextRequest) {
       receiptNumber: s.receiptNumber,
       totalAmount: Number(s.totalAmount || 0),
       totalQty: Number(s.totalQty || 0),
+      canVoid: s.channel === "MOBILE" && (user.role === "ADMIN" || user.permissions.includes("pos.manage")),
       createdAt: s.createdAt ? new Date(s.createdAt).toISOString() : undefined,
     };
   });
@@ -128,12 +119,12 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     success: true,
     data,
-    summary: { count: data.length, total },
+    summary: { total: Number(summary?.total || total), count: Number(summary?.count || data.length) },
   });
 }
 
 export async function POST(req: NextRequest) {
-  const { user, response } = await requireMobileAuth(req, ["pos.manage", "sales.manage"]);
+  const { user, response } = await requireMobileAuth(req, "pos.manage");
   if (response) return response;
 
   if (!user.outlet) {
@@ -340,12 +331,10 @@ export async function POST(req: NextRequest) {
         { new: true, session: mongoSession }
       );
 
-      if (!openShift) {
-        throw new ApiError(409, "Open a cash shift before recording sales.");
-      }
-
-      const shiftId = openShift._id.toString();
-      const shiftTag = ` SHIFT:${shiftId}`;
+      // Daily encoding does not require a drawer shift. Legacy open shifts
+      // still receive their totals when present.
+      const shiftId = openShift?._id.toString();
+      const shiftTag = shiftId ? ` SHIFT:${shiftId}` : "";
 
       // 3) Create the sale.
       let receiptNumber = await nextReceiptNumber();

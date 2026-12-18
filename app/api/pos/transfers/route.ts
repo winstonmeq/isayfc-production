@@ -3,14 +3,14 @@ import { isValidObjectId } from "mongoose";
 
 import dbConnect from "@/lib/mongodb";
 import { findAuthorizedPosOutlet } from "@/lib/pos-outlet-access";
-import { requirePermission } from "@/lib/require-permission";
+import { requireOutletPermission } from "@/lib/require-outlet-permission";
 import StockTransferModel from "@/models/StockTransfer";
 import StockTransferItemModel from "@/models/StockTransferItem";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
-  const { session, response } = await requirePermission(["pos.view", "pos.manage"]);
+  const { session, response } = await requireOutletPermission(req, ["pos.view", "stock-transfers.confirm"]);
   if (response) return response;
   await dbConnect();
 

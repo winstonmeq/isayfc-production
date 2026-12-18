@@ -13,7 +13,6 @@ export async function GET(req: NextRequest) {
     "pos.view",
     "pos.manage",
     "outlet-inventory.view",
-    "sales.view",
   ]);
   if (response) return response;
 
@@ -35,6 +34,7 @@ export async function GET(req: NextRequest) {
 
   const data = (await classifyOutletInventoryRows(items)).map((it) => ({
     id: it._id.toString(),
+    productId: String(it.productId),
     productName: it.productName || "",
     categoryName: it.categoryName || "",
     productSource: it.productSource,

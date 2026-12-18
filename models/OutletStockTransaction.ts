@@ -42,6 +42,7 @@ export interface IOutletStockTransaction extends Document {
   // index below is the real guard against a double-tap or retried request
   // moving stock twice (same mechanism as Sale.idempotencyKey).
   idempotencyKey?: string;
+  requestHash?: string;
   remarks?: string;
   createdBy?: Types.ObjectId;
   createdAt: Date;
@@ -176,6 +177,7 @@ const OutletStockTransactionSchema = new Schema<IOutletStockTransaction>(
       type: String,
       trim: true,
     },
+    requestHash: { type: String },
 
     remarks: {
       type: String,

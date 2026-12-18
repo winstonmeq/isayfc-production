@@ -5,7 +5,8 @@ import dbConnect from "@/lib/mongodb";
 import { requirePermission } from "@/lib/require-permission";
 import { withAuditLog } from "@/lib/audit-log";
 import { loadInventoryItem } from "@/lib/inventory-adjustments";
-import { productQuantityAllowed } from "@/lib/product-units";
+import { ensureProductUnits, productQuantityAllowed } from "@/lib/product-units";
+import ProductUnit from "@/models/ProductUnit";
 import { mainProductionCost } from "@/lib/main-production-cost";
 import { manilaDateString, startOfDayManila } from "@/lib/date-utils";
 import Batch from "@/models/MainProductionBatch";
@@ -16,10 +17,13 @@ import GroceryLedger from "@/models/InventoryTransaction";
 import BodegaLedger from "@/models/BodegaStockTransaction";
 import Expense from "@/models/Expense";
 import { mainProductionHistoryQuery } from "@/lib/main-production-history";
+import { mainProductionOutput, mainProductionStockQuantity } from "@/lib/main-production-output";
 
 export async function GET(req: NextRequest) {
   const { response, session: auth } = await requirePermission(["slicing.view", "slicing.manage"]); if (response) return response;
   await dbConnect();
+  await ensureProductUnits();
+  const units = await ProductUnit.find({ isActive: true }).select("code allowsDecimal").lean();
   let query;
   try { query = mainProductionHistoryQuery(req.nextUrl.searchParams); }
   catch (error) { return NextResponse.json({ success: false, message: error instanceof Error ? error.message : "Invalid filters." }, { status: 400 }); }
@@ -36,7 +40,8 @@ export async function GET(req: NextRequest) {
     ...bodega.map(p => ({ id: String(p._id), type: "BODEGA", name: p.name, unit: p.unitCode === "KG" ? "KG" : "PCS", quantity: p.stockQty, whole: p.unitCode !== "KG" && (p.unitCode === "HEAD" || standards.some(s => String(s.wholeChickenId) === String(p._id))), kilos: p.stockKilos })),
   ];
   const expenses = auth?.user.role === "ADMIN" || auth?.user.permissions?.includes("expenses-bodega.manage") ? await Expense.find({ isActive: true, outletId: null, expenseCategory: { $ne: "OUTLET" }, origin: "MANUAL", capitalizedByBatch: null }).select("name amount expenseDate").sort({ expenseDate: -1 }).limit(500).lean() : [];
-  return NextResponse.json({ success: true, batches, pagination: { page, pageSize: query.size, totalPages, total, from: total ? (page - 1) * query.size + 1 : 0, to: Math.min(page * query.size, total) }, totals, ingredients, expenses, outputs: bodega.filter(p => p.unitCode === "KG").map(p => ({ id: String(p._id), name: p.name })) }, { headers: { "Cache-Control": "no-store" } });
+  const outputs = [...bodega.map(p => ({ id: String(p._id), name: p.name, type: "BODEGA", unit: p.unitCode })), ...products.map(p => ({ id: String(p._id), name: p.name, type: "GROCERY", unit: p.unitCode }))].filter(p => units.some(u => u.code === p.unit)).map(p => ({ ...p, allowsDecimal: units.find(u => u.code === p.unit)!.allowsDecimal }));
+  return NextResponse.json({ success: true, batches, pagination: { page, pageSize: query.size, totalPages, total, from: total ? (page - 1) * query.size + 1 : 0, to: Math.min(page * query.size, total) }, totals, ingredients, expenses, outputs }, { headers: { "Cache-Control": "no-store" } });
 }
 
 async function post(req: NextRequest) {
@@ -48,8 +53,9 @@ async function post(req: NextRequest) {
   const expenseIds = Array.isArray(body.expenseIds) ? body.expenseIds : [];
   if (expenseIds.length > 50 || expenseIds.some((id: string) => !mongoose.isValidObjectId(id)) || new Set(expenseIds).size !== expenseIds.length) return NextResponse.json({ success: false, message: "Select valid unique production-cost expenses." }, { status: 400 });
   if (expenseIds.length && auth!.user.role !== "ADMIN" && !auth!.user.permissions?.includes("expenses-bodega.manage")) return NextResponse.json({ success: false, message: "Expense management permission is required to allocate expenses." }, { status: 403 });
-  const hash = createHash("sha256").update(JSON.stringify({ outputProductId: body.outputProductId, outputKilos: body.outputKilos, productionDate: day, ingredients: body.ingredients, expenseIds, remarks: body.remarks || "" })).digest("hex");
+  const hash = createHash("sha256").update(JSON.stringify({ outputProductId: body.outputProductId, outputType: body.outputType || "BODEGA", outputQuantity: body.outputQuantity, outputKilos: body.outputKilos, productionDate: day, ingredients: body.ingredients, expenseIds, remarks: body.remarks || "" })).digest("hex");
   await dbConnect();
+  await ensureProductUnits();
   await Batch.init();
   const session = await mongoose.startSession();
   try {
@@ -57,8 +63,24 @@ async function post(req: NextRequest) {
     await session.withTransaction(async () => {
       const previous = await Batch.findOne({ requestKey: body.requestKey }).session(session);
       if (previous) { if (previous.payloadHash !== hash) throw new Error("This request was already posted with different details. Refresh before another batch."); saved = previous; return; }
-      const output = await Bodega.findOne({ _id: body.outputProductId, isActive: true, unitCode: "KG" }).session(session);
-      if (!output) throw new Error("Create/select a Bodega finished product with KG unit, such as Letson.");
+      const outputType = body.outputType || "BODEGA";
+      if (!["BODEGA", "GROCERY"].includes(outputType)) throw new Error("Select a valid output source.");
+      const output = outputType === "BODEGA" ? await Bodega.findOne({ _id: body.outputProductId, isActive: true }).session(session) : await Product.findOne({ _id: body.outputProductId, isActive: true }).session(session);
+      if (!output) throw new Error("Select an active Bodega or Grocery finished product.");
+      const unit = output.unitCode!;
+      const unitPolicy = await ProductUnit.findOne({ code: unit, isActive: true }).session(session).lean();
+      if (!unitPolicy) throw new Error("Assign an active Product Unit to this finished product.");
+      const { outputQuantity, outputKilos, headValuation } = mainProductionOutput(outputType, unit, Number(body.outputQuantity ?? body.outputKilos), Number(body.outputKilos), unitPolicy.allowsDecimal);
+      let outputCostMultiplier = 1;
+      if (outputType === "BODEGA" && ["PCS", "PACK"].includes(unit)) {
+        if (await StandardPacking.exists({ wholeChickenId: output._id, isActive: true }).session(session)) throw new Error("This product is configured as whole chicken. Use HEAD unit for whole-chicken output.");
+        const packs = await StandardPacking.find({ productId: output._id, isActive: true, standardPacking: { $gt: 0 } }).session(session);
+        const sizes = [...new Set(packs.map(p => p.standardPacking))];
+        if (sizes.length > 1) throw new Error("Resolve multiple output pack sizes before production.");
+        outputCostMultiplier = sizes[0] || 1;
+        if (unit === "PACK" && !sizes.length) throw new Error("Configure PCS per pack in Standard PCS & Packs before producing this Bodega PACK product.");
+      }
+      const stockQuantity = mainProductionStockQuantity(outputType, unit, outputQuantity, outputCostMultiplier);
       const snapshots = [];
       const seen = new Set<string>();
       const batchId = new mongoose.Types.ObjectId();
@@ -75,7 +97,7 @@ async function post(req: NextRequest) {
         if (!["BODEGA", "GROCERY"].includes(row.type) || !mongoose.isValidObjectId(row.id)) throw new Error("Invalid ingredient.");
         const key = `${row.type}:${row.id}`;
         if (seen.has(key)) throw new Error("Each ingredient may appear only once per batch."); seen.add(key);
-        if (row.type === "BODEGA" && String(output._id) === row.id) throw new Error("Output product cannot be its own ingredient.");
+        if (row.type === outputType && String(output._id) === row.id) throw new Error("Output product cannot be its own ingredient.");
         const current = await loadInventoryItem(row.type, row.id, session);
         if (["SELLING_EXPENSE", "OPERATING_EXPENSE"].includes(current.item.usage)) throw new Error(`${current.name}: operating/selling supplies are not production ingredients. Use Business Expenses for their consumption.`);
         const quantity = Number(row.quantity), kilos = current.whole ? Number(row.kilos) : 0;
@@ -105,15 +127,22 @@ async function post(req: NextRequest) {
           await GroceryLedger.create([{ productId: current.item._id, transactionDate: date, type: "STOCK_OUT", unit: "PCS", unitCode: current.unit, quantity, previousStock: current.qty, newStock: current.qty - quantity, referenceType: "MAIN_PRODUCTION", referenceId: batchId, createdBy: auth!.user.id, remarks }], { session });
         }
       }
-      const outputKilos = Number(body.outputKilos);
-      const costing = mainProductionCost([...snapshots.map(s => ({ quantity: s.quantity, kilos: s.kilos, whole: s.unit === "HEAD", unitCost: s.unitCost })), ...allocatedExpenses.map(e => ({ quantity: 1, whole: false, unitCost: e.amount }))], outputKilos, Number(output.stockQty || 0), Number(output.buyingPrice || 0));
-      const before = Number(output.stockQty || 0), beforeCost = Number(output.buyingPrice || 0);
-      output.stockQty = before + outputKilos; output.stockKilos = output.stockQty; output.buyingPrice = costing.weightedCost;
+      const before = Number(output.get(outputType === "BODEGA" ? "stockQty" : "stockPcs") || 0), beforeCost = Number(output.buyingPrice || 0);
+      const beforeKilos = Number(output.get("stockKilos") || 0);
+      const costing = mainProductionCost([...snapshots.map(s => ({ quantity: s.quantity, kilos: s.kilos, whole: s.unit === "HEAD", unitCost: s.unitCost })), ...allocatedExpenses.map(e => ({ quantity: 1, whole: false, unitCost: e.amount }))], headValuation ? outputKilos : stockQuantity, headValuation ? beforeKilos : before, beforeCost / outputCostMultiplier);
+      // Bodega sliced products retain their configured buying cost per pack.
+      costing.weightedCost *= outputCostMultiplier;
+      output.set(outputType === "BODEGA" ? "stockQty" : "stockPcs", before + stockQuantity);
+      if (outputType === "BODEGA" && (unit === "KG" || unit === "HEAD")) output.set("stockKilos", beforeKilos + outputKilos);
+      if (headValuation) output.set("stockHeads", before + outputQuantity);
+      output.buyingPrice = costing.weightedCost;
       await output.save({ session });
-      await BodegaLedger.create([{ bodegaProductId: output._id, transactionDate: date, type: "STOCK_IN", quantity: outputKilos, kilos: outputKilos, kilosDelta: outputKilos, previousStock: before, newStock: output.stockQty, referenceType: "MAIN_PRODUCTION", referenceId: batchId, createdBy: auth!.user.id, remarks }], { session });
-      [saved] = await Batch.create([{ _id: batchId, requestKey: body.requestKey, payloadHash: hash, batchNumber: `PROD-${randomUUID().slice(0, 8).toUpperCase()}`, productionDate: date, outputType: "BODEGA", outputProductId: output._id, outputName: output.name, outputKilos, outputBefore: before, outputAfter: output.stockQty, outputPreviousCost: beforeCost, totalCost: costing.totalCost, costPerKilo: costing.costPerKilo, weightedCost: costing.weightedCost, ingredients: snapshots, allocatedExpenses, remarks, createdBy: auth!.user.id }], { session });
+      const entry = { transactionDate: date, type: "STOCK_IN" as const, quantity: stockQuantity, previousStock: before, newStock: before + stockQuantity, referenceType: "MAIN_PRODUCTION", referenceId: batchId, createdBy: auth!.user.id, remarks };
+      if (outputType === "BODEGA") await BodegaLedger.create([{ ...entry, bodegaProductId: output._id, kilos: outputKilos, kilosDelta: outputKilos || undefined, heads: unit === "HEAD" ? outputQuantity : 0, pieces: ["PCS", "PACK"].includes(unit) ? stockQuantity : 0 }], { session });
+      else await GroceryLedger.create([{ ...entry, productId: output._id, unit: "PCS", unitCode: unit }], { session });
+      [saved] = await Batch.create([{ _id: batchId, requestKey: body.requestKey, payloadHash: hash, batchNumber: `PROD-${randomUUID().slice(0, 8).toUpperCase()}`, productionDate: date, outputType, outputProductId: output._id, outputName: output.name, outputStockQuantity: stockQuantity, outputQuantity, outputUnit: unit, outputUnitCost: costing.totalCost / outputQuantity, outputKilos, outputBeforeKilos: beforeKilos, outputAfterKilos: beforeKilos + outputKilos, outputBefore: before, outputAfter: before + stockQuantity, outputPreviousCost: beforeCost, totalCost: costing.totalCost, costPerKilo: costing.costPerKilo, weightedCost: costing.weightedCost, ingredients: snapshots, allocatedExpenses, remarks, createdBy: auth!.user.id }], { session });
     });
-    return NextResponse.json({ success: true, message: "Production posted. Inputs deducted and finished kilos added.", data: saved });
+    return NextResponse.json({ success: true, message: "Production posted. Inputs deducted and finished stock added.", data: saved });
   } catch (error) { return NextResponse.json({ success: false, message: error instanceof Error ? error.message : "Unable to post batch." }, { status: 409 }); }
   finally { await session.endSession(); }
 }

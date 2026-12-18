@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import mongoose, { isValidObjectId } from "mongoose";
 import dbConnect from "@/lib/mongodb";
-import { requirePermission } from "@/lib/require-permission";
+import { requireOutletPermission } from "@/lib/require-outlet-permission";
 import { findAuthorizedPosOutlet } from "@/lib/pos-outlet-access";
 import { validOutletStockCorrection } from "@/lib/outlet-inventory-edit";
 import { stockConsumptionCost } from "@/lib/stock-consumption";
@@ -16,7 +16,7 @@ import AuditLog from "@/models/AuditLog";
 
 class ControlError extends Error { constructor(public status: number, message: string) { super(message); } }
 export async function GET(req: NextRequest) {
-  const { response, session } = await requirePermission(["pos.view", "pos.manage"]);
+  const { response, session } = await requireOutletPermission(req, ["pos.view", "pos.manage"]);
   if (response) return response;
   await dbConnect();
   const outletId = req.nextUrl.searchParams.get("outletId") || "";
@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ success: true, rows: rows.map(row => ({ ...row, status: reversed.has(String(row._id)) ? "REVERSED" : row.status })) });
 }
 export async function POST(req: NextRequest) {
-  const { response, session: auth } = await requirePermission("outlet-inventory.manage");
+  const { response, session: auth } = await requireOutletPermission(req, "outlet-inventory.manage");
   if (response) return response;
   const body = await req.json().catch(() => null);
   const { outletId, inventoryId, kind, quantity, expectedStock, idempotencyKey, saleLineId } = body || {};

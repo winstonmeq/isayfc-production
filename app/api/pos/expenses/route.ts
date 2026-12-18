@@ -6,7 +6,7 @@ import { addDays } from "@/lib/date-utils";
 import { outletExpenseDay } from "@/lib/business-flow";
 import { ensureDefaultExpenseTypes, expenseTypeCode } from "@/lib/expense-types";
 import { findAuthorizedPosOutlet } from "@/lib/pos-outlet-access";
-import { requirePermission } from "@/lib/require-permission";
+import { requireOutletPermission } from "@/lib/require-outlet-permission";
 import ExpenseModel, { type ExpenseType } from "@/models/Expense";
 import ExpenseTypeModel from "@/models/ExpenseType";
 import CashShiftModel from "@/models/CashShift";
@@ -22,7 +22,7 @@ async function context(outletId: string, userId: string) {
 }
 
 export async function GET(req: NextRequest) {
-  const { session, response } = await requirePermission("pos.view");
+  const { session, response } = await requireOutletPermission(req, "pos.view");
   if (response) return response;
   await dbConnect();
   await ensureDefaultExpenseTypes();
@@ -101,7 +101,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const { session, response } = await requirePermission("pos.expenses.manage");
+  const { session, response } = await requireOutletPermission(req, "pos.expenses.manage");
   if (response) return response;
   await dbConnect();
   await ensureDefaultExpenseTypes();

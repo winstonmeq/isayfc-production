@@ -10,6 +10,7 @@ import ExpenseModel from "@/models/Expense";
 import type { ExpenseType } from "@/models/Expense";
 import ExpenseTypeModel from "@/models/ExpenseType";
 import CashShiftModel from "@/models/CashShift";
+import { startOfDayManila, addDays } from "@/lib/date-utils";
 
 export const dynamic = "force-dynamic";
 
@@ -25,9 +26,7 @@ export async function GET(req: NextRequest) {
   const { user, response } = await requireMobileAuth(req, [
     "pos.view",
     "pos.manage",
-    "expenses-bodega.view",
-    "expenses-bodega.manage",
-    "sales.manage",
+    "pos.expenses.manage",
   ]);
   if (response) return response;
 
@@ -38,30 +37,13 @@ export async function GET(req: NextRequest) {
     .select("code name")
     .lean();
 
-  // Expenses recorded by this cashier for the current open shift.
-  const shift = await CashShiftModel.findOne({
-    cashierId: user.id,
-    status: "OPEN",
-  })
-    .select("_id")
-    .lean<{ _id: mongoose.Types.ObjectId }>();
-
-  if (!shift) {
-    return NextResponse.json({
-      success: true,
-      data: [],
-      expenseTypes: expenseTypes.map((item) => ({ code: item.code, name: item.name })),
-      summary: { total: 0 },
-    });
-  }
-
-  const shiftId = shift._id.toString();
+  if (!user.outlet) return NextResponse.json({ success: false, message: "Select an outlet." }, { status: 403 });
+  const start = startOfDayManila();
   const expenses = await ExpenseModel.find({
     isActive: true,
-    $or: [
-      { shiftId: shift._id },
-      { remarks: { $regex: `SHIFT:${shiftId}` } },
-    ],
+    outletId: user.outlet.id,
+    expenseCategory: "OUTLET",
+    expenseDate: { $gte: start, $lt: addDays(start, 1) },
   })
     .sort({ createdAt: -1 })
     .lean<ExpenseListRow[]>();
@@ -168,11 +150,7 @@ export async function POST(req: NextRequest) {
         { new: true, session: mongoSession }
       );
 
-      if (!shift) {
-        throw new Error("NO_OPEN_SHIFT");
-      }
-
-      const shiftId = shift._id.toString();
+      const shiftId = shift?._id.toString();
       const [expense] = await ExpenseModel.create(
         [
           {
@@ -184,7 +162,7 @@ export async function POST(req: NextRequest) {
             outletId: user.outlet!.id,
             shiftId,
             remarks: [
-              `MOBILE EXPENSE OUTLET:${user.outlet!.id} SHIFT:${shiftId}`,
+              `MOBILE EXPENSE OUTLET:${user.outlet!.id}${shiftId ? ` SHIFT:${shiftId}` : ""}`,
               notes,
             ]
               .filter(Boolean)
